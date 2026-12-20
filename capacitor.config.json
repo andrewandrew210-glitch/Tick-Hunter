@@ -1,0 +1,12 @@
+{
+  "appId": "com.mixdorf.tickhunter",
+  "appName": "Tick Hunter",
+  "webDir": "www",
+  "backgroundColor": "#111315",
+  "plugins": {
+    "SystemBars": {
+      "style": "DARK",
+      "insetsHandling": "native"
+    }
+  }
+}
