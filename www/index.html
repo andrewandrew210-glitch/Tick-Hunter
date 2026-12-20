@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#111315">
+<title>Tick Hunter</title>
+<style>
+:root{color-scheme:dark;--bg:#111315;--panel:#1b1e21;--line:#2c3136;--ink:#f2f2ee;--dim:#9aa1a8;--acc:#ff7a1a;--good:#4fd18b;--warn:#ffcc33}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+main{max-width:640px;margin:0 auto;padding:14px 14px 40px}
+h1{font-size:30px;line-height:1.05;margin:6px 0 4px}
+h2{font-size:16px;margin:0 0 8px}
+.sub,.note,.status{color:var(--dim);font-size:14px;margin:6px 0 0}
+button{font:inherit;font-weight:600;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:12px;min-height:48px;padding:0 14px;cursor:pointer}
+button:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+button.pri{background:var(--acc);border-color:var(--acc);color:#1a0d00}
+button[aria-pressed=true]{border-color:var(--acc)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.row>button{flex:1 1 0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px;margin:12px 0}
+ol,ul{padding-left:20px;margin:6px 0}li{margin:4px 0}
+.err{color:#ff6b6b}
+</style></head><body>
+<main>
+<h1>Tick Hunter</h1>
+<p class="sub">Locks onto a repeating tick and tells you how strong it is. Steady noise like exhaust drone and fan roar is ignored.</p>
+
+<div id="startBox" class="card">
+<ol>
+<li>Get the engine running at a steady idle.</li>
+<li>Tap Start and allow the microphone.</li>
+<li>Hold the phone's bottom edge (main mic) right at the loudest tick spot and tap <b>Learn tick</b>.</li>
+<li>Sweep around. The pings speed up as the tick gets stronger.</li>
+</ol>
+<button id="start" class="pri" style="width:100%">Start microphone</button>
+<p id="err" class="err"></p>
+</div>
+
+<section id="app" hidden>
+<style>
+.meter{position:relative}
+.big{font-size:76px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-1px}
+.big small{font-size:16px;font-weight:600;color:var(--dim);margin-left:8px;letter-spacing:0}
+.bar{position:relative;height:30px;background:#0b0c0d;border-radius:8px;overflow:hidden;margin:12px 0 8px}
+#fill{position:absolute;left:0;top:0;bottom:0;width:0;background:linear-gradient(90deg,#2f9e63,#ffcc33 60%,#ff5a1a)}
+#peak{position:absolute;top:0;bottom:0;width:3px;background:var(--ink);left:0}
+#zero{position:absolute;top:0;bottom:0;width:2px;background:#000;opacity:.7;display:none}
+.stats{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-weight:600;font-variant-numeric:tabular-nums}
+#blip{position:absolute;right:14px;top:14px;width:22px;height:22px;border-radius:50%;background:#2a2f34}
+#blip.on{background:var(--acc);box-shadow:0 0 18px var(--acc)}
+canvas{width:100%;height:120px;display:block;background:#0b0c0d;border-radius:8px}
+.bands{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.bands button{font-size:13px;padding:6px;display:flex;flex-direction:column;justify-content:center;gap:5px}
+.mini{display:block;height:5px;border-radius:3px;background:var(--acc);width:0}
+label{display:flex;gap:10px;align-items:center;margin-top:10px;min-height:44px}
+input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
+</style>
+<div class="card meter">
+<div id="blip"></div>
+<div class="big"><span id="db">--</span><small id="dbUnit">dB</small></div>
+<div class="bar"><div id="fill"></div><div id="zero"></div><div id="peak"></div></div>
+<div class="stats"><span id="conf">Tick lock --</span><span id="rate">--</span></div>
+<p class="note" id="rpm"></p>
+<p class="status" id="status">Hold the phone at the tick and tap Learn tick.</p>
+</div>
+<div class="row">
+<button id="learn" class="pri">Learn tick (4 s)</button>
+<button id="zeroBtn">Set 0 here</button>
+</div>
+<div class="row">
+<button id="vib" aria-pressed="true">Vibrate: on</button>
+<button id="snd" aria-pressed="false">Sound: off</button>
+<button id="pkBtn">Reset peak</button>
+</div>
+
+<div class="card"><h2>Last 15 seconds</h2><canvas id="hist"></canvas>
+<p class="note">Dashed line is 0 dB, the strength where you learned or zeroed. +6 dB means about twice as strong.</p></div>
+
+<div class="card"><h2>One engine cycle (folded)</h2><canvas id="fold"></canvas>
+<p class="note">The envelope averaged over one tick period. One sharp orange spike means a single clean tick source. Several equal bumps means something evenly spaced, such as firing pulses, not your tick.</p></div>
+
+<div class="card"><h2>Frequency band</h2><div id="bands" class="bands"></div>
+<p class="note">Learn picks the band where the tick stands out most. The small bars show how strong the tick is in each band right now. Tap a band to override.</p>
+<label><input type="checkbox" id="lockChk" checked> Lock to the learned tick rate (±12%, follows slow rpm drift)</label></div>
+
+<div class="card"><h2>Tips</h2><ul>
+<li>Keep the distance and angle the same as you compare spots, because the mic is not directional.</li>
+<li>To pinpoint it, tape 1–2 ft of 1/4" vacuum hose over the mic hole. Then use it like a stethoscope probe.</li>
+<li>Sound pings: wear earbuds. The mic picks up the phone speaker.</li>
+<li>Pings start at −30 dB and double in rate about every 9 dB.</li>
+<li>The rpm readout tells you whether the tick is at cam or crank speed. Compare it to your idle rpm.</li>
+<li>Bag the phone and keep it clear of the fan and belts.</li>
+</ul></div>
+</section>
+</main>
+
+<script>
+{
+const BANDS=[[1000,2000],[2000,3200],[3200,4800],[4800,7000],[7000,10000],[10000,14000]];
+const ER=500, HIST=1500, N=1000, LMIN=Math.round(ER/30), LMAX=Math.round(ER/3);
+const $=id=>document.getElementById(id);
+let ctx=null,D=96,acc=new Float64Array(BANDS.length),cnt=0,w=0,filled=0;
+const ring=BANDS.map(()=>new Float32Array(HIST));
+const live=BANDS.map(()=>null);
+let sel=2,lockP=0,useLock=true,ref=null,sm=null,peak=-Infinity,learning=null,histArr=[];
+let vib=true,snd=false,nextPing=0,rel=null,conf=0,hz=0,lastUI=0,blipOff=0;
+
+function renderBands(){
+  $('bands').innerHTML=BANDS.map(([a,b],i)=>`<button data-i="${i}" aria-pressed="${i===sel}">${(a/1000).toFixed(1)}–${(b/1000).toFixed(1)} kHz<span class="mini" id="m${i}"></span></button>`).join('');
+}
+renderBands();
+
+$('start').onclick=async()=>{
+  const err=$('err');
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+    err.textContent='This WebView has no microphone access. Update Android System WebView from the Play Store and try again.';return;
+  }
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    ctx=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
+    await ctx.resume();
+    const src=ctx.createMediaStreamSource(stream);
+    const merger=ctx.createChannelMerger(BANDS.length);
+    BANDS.forEach(([lo,hi],i)=>{
+      let node=src;
+      for(const [type,f] of [['highpass',lo],['highpass',lo],['lowpass',hi],['lowpass',hi]]){
+        const b=ctx.createBiquadFilter();b.type=type;b.frequency.value=Math.min(f,ctx.sampleRate*0.45);b.Q.value=0.707;
+        node.connect(b);node=b;
+      }
+      node.connect(merger,0,i);
+    });
+    const proc=ctx.createScriptProcessor(1024,BANDS.length,1);
+    try{proc.channelInterpretation='discrete'}catch(e){}
+    D=Math.max(1,Math.round(ctx.sampleRate/ER));
+    proc.onaudioprocess=onAudio;
+    const mute=ctx.createGain();mute.gain.value=0;
+    merger.connect(proc);proc.connect(mute);mute.connect(ctx.destination);
+    $('startBox').hidden=true;$('app').hidden=false;
+    try{if(navigator.wakeLock)await navigator.wakeLock.request('screen')}catch(e){}
+    sizeCanvases();
+    setInterval(analyze,120);
+    requestAnimationFrame(loop);
+    $('status').textContent='Listening. Wait 2 s, then hold the phone at the tick and tap Learn tick.';
+  }catch(e){
+    err.textContent=(e&&e.name==='NotAllowedError')
+      ?'Microphone permission is off. Open Settings > Apps > Tick Hunter > Permissions, allow Microphone, then tap Start again.'
+      :'Microphone not available: '+e.message;
+  }
+};
+
+function onAudio(e){
+  const ib=e.inputBuffer,nb=BANDS.length,len=ib.length,ch=[];
+  for(let c=0;c<nb;c++)ch.push(c<ib.numberOfChannels?ib.getChannelData(c):null);
+  for(let n=0;n<len;n++){
+    for(let c=0;c<nb;c++){const v=ch[c]?ch[c][n]:0;acc[c]+=v*v}
+    if(++cnt>=D){
+      for(let c=0;c<nb;c++){ring[c][w]=Math.sqrt(acc[c]/D);acc[c]=0}
+      w=(w+1)%HIST;cnt=0;if(filled<HIST)filled++;
+    }
+  }
+}
+
+function median(a){const b=Float32Array.from(a).sort();return b[b.length>>1]}
+
+function bandAnalyze(c,lo,hi){
+  const a=new Float32Array(N),s0=(w-N+HIST)%HIST;
+  let m=0;for(let i=0;i<N;i++){a[i]=ring[c][(s0+i)%HIST];m+=a[i]}m/=N;
+  const y=new Float32Array(N);let e0=0;
+  for(let i=0;i<N;i++){y[i]=a[i]-m;e0+=y[i]*y[i]}
+  if(!(e0>0))return null;
+  const r=new Float32Array(hi+2);
+  for(let L=Math.max(2,lo-1);L<=hi+1;L++){let s=0;for(let i=0;i+L<N;i++)s+=y[i]*y[i+L];r[L]=s/e0*N/(N-L)}
+  let best=lo,rmax=-1;
+  for(let L=lo;L<=hi;L++)if(r[L]>rmax){rmax=r[L];best=L}
+  for(let L=lo+1;L<best;L++){if(r[L]>=0.8*rmax&&r[L]>=r[L-1]&&r[L]>=r[L+1]){best=L;break}}
+  const ra=r[best-1],rb=r[best],rc=r[best+1],den=ra-2*rb+rc;
+  let P=best+(den<0?0.5*(ra-rc)/den:0);if(!(P>1))P=best;
+  const K=Math.max(8,Math.round(P)),f=new Float32Array(K),fc=new Float32Array(K);
+  for(let i=0;i<N;i++){const ph=i/P;const k=Math.min(K-1,Math.floor((ph-Math.floor(ph))*K));f[k]+=a[i];fc[k]++}
+  for(let k=0;k<K;k++)f[k]=fc[k]?f[k]/fc[k]:0;
+  let pk=0;for(let k=1;k<K;k++)if(f[k]>f[pk])pk=k;
+  const gw=Math.max(2,Math.round(K*0.12));let sec=0;
+  for(let k=0;k<K;k++){const d=Math.min(Math.abs(k-pk),K-Math.abs(k-pk));if(d>gw&&f[k]>sec)sec=f[k]}
+  const fm=median(f),ex=Math.max(f[pk]-Math.max(sec,fm),1e-9);
+  return {P,hz:ER/P,r:Math.max(0,rb===undefined?0:r[best]),ex,db:20*Math.log10(ex),bg:median(a),fold:f,pk};
+}
+
+function analyze(){
+  if(filled<N)return;
+  for(let c=0;c<BANDS.length;c++){
+    let l=LMIN,h=LMAX;
+    if(useLock&&lockP&&c===sel){l=Math.max(LMIN,Math.floor(lockP*0.88));h=Math.min(LMAX,Math.ceil(lockP*1.12))}
+    live[c]=bandAnalyze(c,l,h);
+  }
+  if(learning){
+    learning.frames.push(live.map(x=>x&&{s:x.ex/(x.bg+1e-12)*x.r,P:x.P,db:x.db}));
+    const left=Math.ceil((learning.end-performance.now())/1000);
+    $('status').textContent='Learning… hold still ('+Math.max(0,left)+' s)';
+    if(performance.now()>=learning.end)finishLearn();
+  }
+  const R=live[sel];if(!R)return;
+  if(useLock&&lockP&&R.r>0.3)lockP=0.9*lockP+0.1*R.P;
+  const ok=R.r>=0.2;
+  const raw=ok||sm==null?R.db:sm-1.5;
+  sm=sm==null?raw:sm+0.35*(raw-sm);
+  conf=R.r;hz=R.hz;
+  rel=ref!=null?sm-ref:sm;
+  if(ok&&rel>peak)peak=rel;
+  const now=performance.now();
+  histArr.push({t:now,v:rel,ok});
+  while(histArr.length&&now-histArr[0].t>15000)histArr.shift();
+  const sc=live.map(x=>x?x.ex/(x.bg+1e-12)*x.r:0),mx=Math.max(...sc,1e-12);
+  sc.forEach((s,i)=>{const el=$('m'+i);if(el)el.style.width=Math.round(s/mx*100)+'%'});
+}
+
+function finishLearn(){
+  const fr=learning.frames;learning=null;
+  if(fr.length<5){$('status').textContent='Not enough data. Try Learn again.';return}
+  const score=BANDS.map((_,c)=>{const v=fr.map(f=>f[c]?f[c].s:0).sort((a,b)=>a-b);return v[v.length>>1]||0});
+  let b=0;score.forEach((s,i)=>{if(s>score[b])b=i});
+  sel=b;
+  const Ps=fr.map(f=>f[b]&&f[b].P).filter(Boolean).sort((x,y)=>x-y);lockP=Ps[Ps.length>>1]||0;
+  const dbs=fr.map(f=>f[b]&&f[b].db).filter(Number.isFinite).sort((x,y)=>x-y);ref=dbs[dbs.length>>1];
+  sm=ref;rel=0;peak=-Infinity;histArr=[];
+  renderBands();
+  const [lo,hi]=BANDS[b];
+  $('status').textContent=`Locked: ${(lo/1000).toFixed(1)}–${(hi/1000).toFixed(1)} kHz band, ${lockP?(ER/lockP).toFixed(1):'?'} Hz tick. 0 dB is this spot. Sweep around and watch for it climbing.`;
+}
+
+$('learn').onclick=()=>{
+  if(!ctx)return;
+  if(filled<N){$('status').textContent='Still filling the buffer. Try again in a second.';return}
+  lockP=0;learning={end:performance.now()+4000,frames:[]};
+};
+$('zeroBtn').onclick=()=>{if(sm==null)return;ref=sm;peak=-Infinity;histArr=[];$('status').textContent='0 dB set at this spot.'};
+$('pkBtn').onclick=()=>{peak=-Infinity};
+$('vib').onclick=e=>{vib=!vib;e.currentTarget.textContent='Vibrate: '+(vib?'on':'off');e.currentTarget.setAttribute('aria-pressed',vib)};
+$('snd').onclick=e=>{snd=!snd;e.currentTarget.textContent='Sound: '+(snd?'on':'off');e.currentTarget.setAttribute('aria-pressed',snd)};
+$('lockChk').onchange=e=>{useLock=e.target.checked};
+$('bands').onclick=e=>{
+  const b=e.target.closest('button');if(!b)return;
+  sel=+b.dataset.i;ref=null;sm=null;peak=-Infinity;histArr=[];renderBands();
+  $('status').textContent='Band changed. Tap Set 0 here at the tick, or Learn again.';
+};
+
+function ping(r){
+  if(vib&&navigator.vibrate)navigator.vibrate(18);
+  if(snd&&ctx){
+    const o=ctx.createOscillator(),g=ctx.createGain(),t=ctx.currentTime;
+    o.frequency.value=700+Math.max(0,r+30)*30;
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(0.4,t+0.004);g.gain.exponentialRampToValueAtTime(0.001,t+0.05);
+    o.connect(g);g.connect(ctx.destination);o.start(t);o.stop(t+0.06);
+  }
+  $('blip').classList.add('on');blipOff=performance.now()+60;
+}
+
+function range(){return ref!=null?[-36,12]:[-110,-30]}
+
+function sizeCanvases(){for(const c of [$('hist'),$('fold')]){const d=devicePixelRatio||1;c.width=Math.max(1,c.clientWidth*d);c.height=Math.max(1,c.clientHeight*d)}}
+addEventListener('resize',sizeCanvases);
+
+function drawHist(){
+  const c=$('hist'),g=c.getContext('2d'),W=c.width,H=c.height,[lo,hi]=range(),d=devicePixelRatio||1;
+  g.clearRect(0,0,W,H);
+  const y=v=>H-(Math.min(hi,Math.max(lo,v))-lo)/(hi-lo)*H;
+  if(ref!=null){g.strokeStyle='#666';g.lineWidth=d;g.setLineDash([6*d,6*d]);g.beginPath();g.moveTo(0,y(0));g.lineTo(W,y(0));g.stroke();g.setLineDash([])}
+  const now=performance.now();
+  g.strokeStyle='#ff7a1a';g.lineWidth=2*d;g.beginPath();let st=false;
+  for(const p of histArr){const x=W-(now-p.t)/15000*W;if(!p.ok){st=false;continue}if(st)g.lineTo(x,y(p.v));else g.moveTo(x,y(p.v));st=true}
+  g.stroke();
+}
+
+function drawFold(){
+  const c=$('fold'),g=c.getContext('2d'),W=c.width,H=c.height;g.clearRect(0,0,W,H);
+  const R=live[sel];if(!R)return;
+  const f=R.fold,K=f.length;let mx=0;for(const v of f)mx=Math.max(mx,v);if(!mx)return;
+  const bw=W/K,off=R.pk-Math.floor(K/2);
+  for(let j=0;j<K;j++){const k=(j+off+K)%K,h=f[k]/mx*(H-4);g.fillStyle=k===R.pk?'#ff7a1a':'#4b545c';g.fillRect(j*bw,H-h,Math.max(1,bw-1),h)}
+}
+
+function drawUI(){
+  if(rel==null)return;
+  $('db').textContent=(ref!=null&&rel>0?'+':'')+rel.toFixed(1);
+  $('dbUnit').textContent=ref!=null?'dB vs learned':'dB raw';
+  const [lo,hi]=range(),p=v=>Math.min(100,Math.max(0,(v-lo)/(hi-lo)*100));
+  const fl=$('fill');fl.style.width=p(rel)+'%';fl.style.opacity=conf>=0.2?1:0.35;
+  $('peak').style.display=peak>-Infinity?'block':'none';if(peak>-Infinity)$('peak').style.left=p(peak)+'%';
+  const z=$('zero');z.style.display=ref!=null?'block':'none';z.style.left=p(0)+'%';
+  const cE=$('conf');cE.textContent='Tick lock '+Math.round(conf*100)+'%';
+  cE.style.color=conf>=0.4?'var(--good)':conf>=0.2?'var(--warn)':'var(--dim)';
+  $('rate').textContent=hz?hz.toFixed(1)+' Hz':'--';
+  $('rpm').textContent=hz?`≈ ${Math.round(hz*120)} rpm if cam speed · ≈ ${Math.round(hz*60)} rpm if crank speed`:'';
+  drawHist();drawFold();
+}
+
+function loop(t){
+  requestAnimationFrame(loop);
+  const now=performance.now();
+  if(blipOff&&now>blipOff){$('blip').classList.remove('on');blipOff=0}
+  if(ref!=null&&rel!=null&&conf>=0.2&&rel>-30&&(vib||snd)){
+    const per=1000/Math.min(15,0.6*2**((rel+30)/9));
+    if(now>=nextPing){ping(rel);nextPing=now+per}
+    else if(nextPing-now>per)nextPing=now+per;
+  }
+  if(t-lastUI>100){drawUI();lastUI=t}
+}
+}
+</script>
+</body></html>
